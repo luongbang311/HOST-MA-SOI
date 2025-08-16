@@ -1,0 +1,463 @@
+﻿<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Quản Trò Ma Sói — Tự động ban đêm</title>
+  <style>
+    :root { --bg:#0f1720; --card:#0b1220; --muted:#9aa4b2; --accent:#ffd54f; --btn:#16a34a; }
+    *{box-sizing:border-box}
+    body{margin:0;font-family:Inter,Segoe UI,Roboto,Arial,sans-serif;background:var(--bg);color:#e6eef6;padding:18px}
+    .wrap{max-width:880px;margin:0 auto}
+    header{display:flex;align-items:center;gap:12px}
+    h1{margin:0;color:var(--accent);font-size:20px}
+    .card{background:linear-gradient(180deg,#071024, #07152a);padding:18px;border-radius:12px;box-shadow:0 8px 30px rgba(2,6,23,.6);margin-top:14px}
+    textarea, select, input[type="text"]{width:100%;padding:10px;border-radius:8px;border:1px solid #123; background:#08121b;color:#e6eef6}
+    button{padding:10px 14px;border-radius:8px;border:0;cursor:pointer;font-weight:600}
+    button.primary{background:var(--btn);color:#fff}
+    button.ghost{background:transparent;border:1px solid #1f2a36;color:#e6eef6}
+    .row{display:flex;gap:8px;flex-wrap:wrap}
+    .note{color:var(--muted);font-size:13px}
+    .hidden{display:none}
+    .pill{display:inline-block;padding:6px 10px;border-radius:999px;background:#071826;color:var(--muted);font-size:12px}
+    .players-list{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+    .player-pill{background:#0d2631;padding:6px 10px;border-radius:8px}
+    .center{display:flex;justify-content:center}
+    .warning{background:#3b0b0b;padding:10px;border-radius:8px;color:#ffd7d7;margin-top:10px}
+    .small{font-size:13px;color:var(--muted)}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div style="flex:1">
+        <h1>🌙 Quản Trò Ma Sói — Tự động ban đêm</h1>
+        <div class="small">App thay quản trò ban đêm theo thứ tự: Bảo vệ → Ma Sói → Tiên tri → Phù thủy → Thợ săn</div>
+      </div>
+      <div style="text-align:right">
+        <div class="pill">Phiên thử nghiệm</div>
+      </div>
+    </header>
+
+    <!-- Setup: tên -->
+    <div class="card" id="card-setup-names">
+      <h2 style="margin:0 0 8px 0">1) Nhập tên người chơi (mỗi dòng 1 tên)</h2>
+      <textarea id="namesInput" rows="8" placeholder="Ví dụ:
+Bằng
+Bách
+Huế
+Thúy
+Khải"></textarea>
+      <div class="row">
+        <button class="primary" onclick="onNamesNext()">Tiếp: Từng người nhập vai (bí mật)</button>
+        <button class="ghost" onclick="downloadHTML()">Tải HTML (UTF-8)</button>
+      </div>
+      <div class="note">Số người khuyến nghị: 6–12. App sẽ yêu cầu từng người cầm máy để chọn vai (chỉ họ nhìn màn hình).</div>
+      <div style="margin-top:8px" class="small">Số tên đã nhập: <span id="countNames">0</span></div>
+    </div>
+
+    <!-- Setup: roles entry -->
+    <div class="card hidden" id="card-setup-roles">
+      <h2 style="margin:0 0 8px 0">2) Từng người nhập vai (bí mật)</h2>
+      <div class="note">Đưa thiết bị cho <b id="rolePromptName"></b>. Họ chọn vai rồi bấm Lưu — app sẽ KHÔNG hiển thị vai đó cho người khác.</div>
+      <div style="margin-top:12px">
+        <label for="roleSelect" class="small">Chọn vai</label>
+        <select id="roleSelect">
+          <option value="">— Chọn vai —</option>
+          <option value="Werewolf">🐺 Ma Sói (Werewolf)</option>
+          <option value="Seer">🔮 Tiên tri (Seer)</option>
+          <option value="Witch">🧪 Phù thủy (Witch)</option>
+          <option value="Guardian">🛡️ Bảo vệ (Guardian)</option>
+          <option value="Hunter">🎯 Thợ săn (Hunter)</option>
+          <option value="Villager">🧑‍🌾 Dân (Villager)</option>
+        </select>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <button class="primary" onclick="saveRole()">Lưu vai (bí mật)</button>
+        <button class="ghost" onclick="prevRole()">Quay lại</button>
+      </div>
+      <div class="note" style="margin-top:8px">Lưu ý: hãy che màn hình khi người khác chưa xong. App chỉ dùng mapping nội bộ để tính đêm.</div>
+      <div class="small" style="margin-top:8px">Người đã lưu: <span id="roleSavedCount">0</span> / <span id="roleTotal">0</span></div>
+    </div>
+
+    <!-- Night screen -->
+    <div class="card hidden" id="card-night">
+      <h2 id="nightTitle">Đêm 1</h2>
+      <div id="nightContent"></div>
+    </div>
+
+    <!-- Day screen -->
+    <div class="card hidden" id="card-day">
+      <h2 id="dayTitle">Ban ngày</h2>
+      <div id="dayContent"></div>
+    </div>
+
+  </div>
+
+<script>
+/* ===== App state ===== */
+let players = []; // {name, role, alive:true}
+let roleIndex = 0;
+let night = 0;
+let lastGuard = null;
+let witchSaveUsed = false;
+let witchKillUsed = false;
+let hunterTargets = {}; // hunterName -> targetName
+
+// per-night temp
+let guardChoice = null;
+let wolfChoice = null;
+let seerChoice = null;
+let witchSave = false;
+let witchKill = null;
+
+/* ===== Helpers ===== */
+// (ĐÃ SỬA) Chuẩn hoá ký tự xuống dòng để đếm tên chính xác khi dán từ nhiều nguồn
+function utf8TrimLines(text){
+  return text.replace(/\r\n?/g, '\n')         // \r\n hoặc \r -> \n
+             .split('\n')
+             .map(s => s.trim())
+             .filter(Boolean);
+}
+function el(id){ return document.getElementById(id); }
+
+/* ===== Setup names ===== */
+el('namesInput').addEventListener('input', ()=>{
+  const names = utf8TrimLines(el('namesInput').value);
+  el('countNames').innerText = names.length;
+});
+
+function onNamesNext(){
+  const raw = el('namesInput').value;
+  const names = utf8TrimLines(raw);
+  if (names.length < 5) { alert('Cần ít nhất 5 người chơi.'); return; }
+  players = names.map(n=>({name:n, role:'', alive:true}));
+  roleIndex = 0;
+  el('roleTotal').innerText = players.length;
+  el('roleSavedCount').innerText = 0;
+  el('card-setup-names').classList.add('hidden');
+  el('card-setup-roles').classList.remove('hidden');
+  showRolePrompt();
+}
+
+/* ===== Secret role entry ===== */
+function showRolePrompt(){
+  el('rolePromptName').innerText = players[roleIndex].name;
+  el('roleSelect').value = '';
+  el('roleSavedCount').innerText = players.filter(p=>p.role).length;
+}
+function saveRole(){
+  const v = el('roleSelect').value;
+  if (!v){ alert('Chọn vai trước khi lưu.'); return; }
+  players[roleIndex].role = v;
+  el('roleSavedCount').innerText = players.filter(p=>p.role).length;
+  if (roleIndex < players.length - 1){
+    roleIndex++;
+    showRolePrompt();
+  } else {
+    // all roles saved
+    el('card-setup-roles').classList.add('hidden');
+    startNight();
+  }
+}
+function prevRole(){
+  if (roleIndex>0) { roleIndex--; showRolePrompt(); }
+}
+
+/* ===== Night flow ===== */
+function startNight(){
+  night++;
+  guardChoice = null; wolfChoice = null; seerChoice = null; witchSave = false; witchKill = null;
+  el('nightTitle').innerText = 'Đêm ' + night;
+  el('card-night').classList.remove('hidden');
+  el('card-day').classList.add('hidden');
+  showPhaseGuardian();
+  // scroll to night
+  window.scrollTo({top: el('card-night').offsetTop - 12, behavior:'smooth'});
+}
+
+/* Phase: Guardian */
+function showPhaseGuardian(){
+  const alive = players.filter(p=>p.alive).map(p=>p.name);
+  const c = el('nightContent');
+  c.innerHTML = `<p><b>🛡️ Bảo vệ:</b> Chọn 1 người để bảo vệ (không được bảo vệ cùng người 2 đêm liên tiếp).</p>`;
+  const sel = document.createElement('select');
+  sel.id='sel-guardian';
+  sel.innerHTML = `<option value="">— Chọn —</option>` + alive.map(n=>`<option value="${n}">${n}${n===lastGuard? ' (đêm trước)': ''}</option>`).join('');
+  c.appendChild(sel);
+  const btn = document.createElement('button');
+  btn.className='primary';
+  btn.textContent='Xác nhận (ẩn)';
+  btn.onclick = ()=>{
+    const v = sel.value;
+    if (!v){ alert('Bảo vệ phải chọn 1 người.'); return; }
+    if (v === lastGuard){ alert('Luật: không được bảo vệ cùng người 2 đêm liên tiếp.'); return; }
+    guardChoice = v;
+    showPhaseWolves();
+  };
+  c.appendChild(btn);
+  c.appendChild(document.createElement('div')).className='note';
+  c.querySelector('.note').innerText = 'Lưu ý: chỉ Bảo vệ mở mắt thao tác. Sau khi xong, để máy về vị trí giữa bàn.';
+}
+
+/* Phase: Wolves */
+function showPhaseWolves(){
+  const alive = players.filter(p=>p.alive).map(p=>p.name);
+  const c = el('nightContent');
+  c.innerHTML = `<p><b>🐺 Ma Sói:</b> Sói mở mắt nhận diện nhau. Thống nhất chọn 1 người để cắn.</p>`;
+  const sel = document.createElement('select'); sel.id='sel-wolf';
+  sel.innerHTML = `<option value="">— Chọn nạn nhân —</option>` + alive.map(n=>`<option value="${n}">${n}</option>`).join('');
+  c.appendChild(sel);
+  const btn = document.createElement('button'); btn.className='primary'; btn.textContent='Xác nhận (ẩn)';
+  btn.onclick = ()=>{
+    const v = sel.value; if (!v){ alert('Sói phải chọn 1 nạn nhân.'); return; }
+    wolfChoice = v;
+    showPhaseSeer();
+  };
+  c.appendChild(btn);
+  c.appendChild(document.createElement('div')).className='note';
+  c.querySelector('.note').innerText = 'Chỉ Sói mở mắt thao tác. Sau khi xong, để máy về vị trí giữa bàn.';
+}
+
+/* Phase: Seer */
+function showPhaseSeer(){
+  const alive = players.filter(p=>p.alive).map(p=>p.name);
+  const c = el('nightContent');
+  c.innerHTML = `<p><b>🔮 Tiên tri:</b> Chọn 1 người để soi (app trả kết quả Sói / Không sói).</p>`;
+  const sel = document.createElement('select'); sel.id='sel-seer';
+  sel.innerHTML = `<option value="">— Chọn —</option>` + alive.map(n=>`<option value="${n}">${n}</option>`).join('');
+  c.appendChild(sel);
+  const btnSee = document.createElement('button'); btnSee.className='ghost'; btnSee.textContent='Xem kết quả (chỉ Tiên tri)';
+  btnSee.onclick = ()=>{
+    const v = sel.value; if (!v){ alert('Chọn 1 người để soi.'); return; }
+    const target = players.find(p=>p.name===v);
+    const isWolf = target && target.role === 'Werewolf';
+    alert(`${v} ${isWolf ? 'LÀ Sói 🐺' : 'KHÔNG phải Sói'}`);
+  };
+  const btnNext = document.createElement('button'); btnNext.className='primary'; btnNext.textContent='Xác nhận (ẩn)';
+  btnNext.onclick = ()=>{ showPhaseWitch(); };
+  c.appendChild(btnSee); c.appendChild(btnNext);
+  c.appendChild(document.createElement('div')).className='note';
+  c.querySelector('.note').innerText = 'Tiên tri chỉ soi 1 người mỗi đêm. Sau xem, bấm Xác nhận để tiếp tục.';
+}
+
+/* Phase: Witch */
+function showPhaseWitch(){
+  const c = el('nightContent');
+  c.innerHTML = `<p><b>🧪 Phù thủy:</b> App sẽ thông báo <i>tên nạn nhân bị sói cắn</i> (nếu có).</p>`;
+  const victim = wolfChoice || null;
+  const p = document.createElement('div'); p.className='note';
+  p.innerHTML = victim ? `Nạn nhân bị cắn: <b>${victim}</b>` : 'Đêm nay không có nạn nhân bị cắn.';
+  c.appendChild(p);
+
+  // Bước 1: Cứu / Không cứu
+  const btnSave = document.createElement('button');
+  btnSave.className='primary';
+  btnSave.textContent = (!witchSaveUsed && victim) ? `Cứu ${victim}` : 'Cứu (không khả dụng)';
+  btnSave.disabled = witchSaveUsed || !victim;
+  btnSave.onclick = ()=>{
+    witchSave = true; witchSaveUsed = true;
+    alert('Phù thủy chọn: CỨU (đã lưu).');
+    showWitchPoisonStep(c); // sang bước bình độc
+  };
+  c.appendChild(btnSave);
+
+  const btnSkipSave = document.createElement('button');
+  btnSkipSave.className='ghost';
+  btnSkipSave.textContent = 'Không cứu';
+  btnSkipSave.onclick = ()=>{
+    alert('Phù thủy chọn: KHÔNG cứu.');
+    showWitchPoisonStep(c); // sang bước bình độc
+  };
+  c.appendChild(btnSkipSave);
+}
+
+/* Bước 2 của Phù thủy: hỏi dùng độc, nếu Có thì chọn người */
+function showWitchPoisonStep(container){
+  const div = document.createElement('div');
+  div.style.marginTop = '12px';
+  div.innerHTML = `<p><b>Dùng bình độc?</b></p>`;
+
+  const btnNo = document.createElement('button');
+  btnNo.className='ghost';
+  btnNo.textContent = 'Không dùng độc';
+  btnNo.onclick = ()=>{
+    alert('Phù thủy không dùng độc.');
+    showPhaseHunter();
+  };
+  div.appendChild(btnNo);
+
+  const btnYes = document.createElement('button');
+  btnYes.className='primary';
+  btnYes.textContent = witchKillUsed ? 'Độc đã dùng' : 'Dùng độc';
+  btnYes.disabled = witchKillUsed;
+  btnYes.onclick = ()=>{
+    if (witchKillUsed){ alert('Thuốc độc đã dùng rồi.'); return; }
+    const sel = document.createElement('select');
+    sel.innerHTML = `<option value="">— Chọn nạn nhân —</option>` + players.filter(p=>p.alive).map(p=>`<option value="${p.name}">${p.name}</option>`).join('');
+    div.appendChild(sel);
+    const btnConfirm = document.createElement('button');
+    btnConfirm.className='ghost'; btnConfirm.textContent='Xác nhận độc';
+    btnConfirm.onclick = ()=>{
+      if (!sel.value){ alert('Chọn 1 người để giết bằng độc.'); return; }
+      witchKill = sel.value; witchKillUsed = true;
+      alert(`Phù thủy sẽ giết: ${sel.value}`);
+      showPhaseHunter();
+    };
+    div.appendChild(btnConfirm);
+    btnYes.disabled = true; // tránh bấm lại để chèn thêm select
+  };
+  div.appendChild(btnYes);
+
+  container.appendChild(div);
+}
+
+/* Phase: Hunter */
+function showPhaseHunter(){
+    const aliveHunters = players.filter(p=>p.alive && p.role === 'Hunter');
+    const c = el('nightContent');
+    if (aliveHunters.length === 0){
+        showMorningButton();  // sang bước "Cả làng thức dậy" thay vì resolveNight
+        return;
+    }
+
+    c.innerHTML = `<p><b>🏹 Thợ săn:</b> Chọn 1 mục tiêu (mục tiêu sẽ chết theo nếu bạn chết trong đêm/ban ngày).</p>`;
+
+    // chỉ tạo 1 ô chọn mục tiêu, không lặp theo số thợ săn
+    const h = aliveHunters[0]; 
+    const wrap = document.createElement('div'); 
+    wrap.style.marginTop='8px';
+
+    const sel = document.createElement('select');
+    sel.innerHTML = `<option value="">— Chọn mục tiêu —</option>` 
+        + players.filter(p=>p.alive && p.name!==h.name)
+                 .map(p=>`<option value="${p.name}">${p.name}</option>`)
+                 .join('');
+    wrap.appendChild(sel);
+
+    const btn = document.createElement('button');
+    btn.className='ghost'; 
+    btn.textContent='Lưu mục tiêu';
+    btn.onclick = ()=>{
+        if (!sel.value){ 
+            alert('Chọn mục tiêu trước'); 
+            return; 
+        }
+        hunterTargets[h.name] = sel.value;
+        alert(`${h.name} đã chọn: ${sel.value}`);
+    };
+    wrap.appendChild(btn);
+    c.appendChild(wrap);
+
+    // Nút kết thúc lượt Thợ săn -> sang bước "Cả làng thức dậy"
+    const btnAll = document.createElement('button');
+    btnAll.className='primary'; 
+    btnAll.textContent='Không ghim ai và kết thúc lượt';
+    btnAll.onclick = ()=> showMorningButton();
+    c.appendChild(btnAll);
+}
+
+/* ✅ Thêm bước trung gian */
+function showMorningButton(){
+  const c = el('nightContent');
+  c.innerHTML = `<button class="sun-button" onclick="resolveNight()">☀️ CẢ LÀNG THỨC DẬY</button>`;
+}
+
+
+/* Resolve night logic */
+function resolveNight(){
+  // Determine deaths
+  const deaths = new Set();
+
+  // wolf kill
+  if (wolfChoice){
+    let killed = wolfChoice;
+    if (guardChoice === killed){
+      // protected by guardian -> survives
+      killed = null;
+    }
+    if (witchSave && wolfChoice) {
+      // saved by witch
+      killed = null;
+    }
+    if (killed) deaths.add(killed);
+  }
+
+  // witch poison
+  if (witchKill) deaths.add(witchKill);
+
+  // If any hunter(s) died, they shoot their target (using latest chosen target)
+  // We must consider chain: if hunter A dies and shoots B, and B is hunter who dies and shoots C, we'll process one extra round.
+  const extraDeaths = new Set();
+  deaths.forEach(name=>{
+    const p = players.find(x=>x.name===name);
+    if (p && p.role === 'Hunter'){
+      const t = hunterTargets[p.name];
+      if (t) extraDeaths.add(t);
+    }
+  });
+  extraDeaths.forEach(n=>deaths.add(n));
+
+  // Apply deaths
+  const diedList = Array.from(deaths);
+  diedList.forEach(n=>{
+    const p = players.find(x=>x.name===n);
+    if (p) p.alive = false;
+  });
+
+  // Update lastGuard
+  lastGuard = guardChoice || lastGuard;
+
+  // Show day results
+  el('card-night').classList.add('hidden');
+  el('card-day').classList.remove('hidden');
+  el('dayTitle').innerText = `Sáng ${night}`;
+  const dayC = el('dayContent');
+  if (diedList.length === 0){
+    dayC.innerHTML = `<p><b>Không ai chết đêm nay.</b></p>
+      <div class="note">App sẽ tiếp tục làm quản trò cho đêm tiếp theo.</div>
+      <div style="margin-top:12px" class="row"><button class="primary" onclick="startNight()">Qua đêm tiếp</button></div>`;
+  } else {
+    dayC.innerHTML = `<p><b>Người chết trong đêm:</b> ${diedList.join(', ')}</p>
+      <div class="warning">BẠN ĐEN LẮMMM, BẠN PHẢI LÀM QUẢN TRÒ ĐỂ THẤY MẶT NHỮNG NGƯỜI GIẾT MÌNH. Nếu bạn muốn tiếp tục dùng app làm quản trò, nhấn 'Tiếp tục dùng app'.</div>
+      <div style="margin-top:12px" class="row">
+        <button class="primary" onclick="restartGame()">Chơi lại (reset)</button>
+        <button class="ghost" onclick="continueAsApp()">Tiếp tục dùng app (bất chấp)</button>
+      </div>`;
+  }
+}
+
+/* Continue or restart */
+function restartGame(){
+  // reset all
+  players = []; roleIndex = 0; night = 0; lastGuard = null;
+  witchSaveUsed = false; witchKillUsed = false; hunterTargets = {};
+  guardChoice = wolfChoice = seerChoice = witchSave = witchKill = null;
+  el('namesInput').value = ''; el('countNames').innerText = '0';
+  el('card-day').classList.add('hidden'); el('card-setup-names').classList.remove('hidden');
+  window.scrollTo({top:0,behavior:'smooth'});
+}
+function continueAsApp(){
+  // reset per-night temps but continue next night
+  guardChoice = wolfChoice = seerChoice = witchSave = witchKill = null;
+  el('card-day').classList.add('hidden'); startNight();
+}
+
+/* Download current HTML (UTF-8) */
+function downloadHTML(){
+  const src = `<!doctype html>` + document.documentElement.outerHTML;
+  const blob = new Blob([src], {type: 'text/html;charset=utf-8'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'quan_tro_ma_soi_full.html';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+}
+
+/* On load: set name count */
+document.addEventListener('DOMContentLoaded', ()=>{ el('countNames').innerText = '0'; });
+
+</script>
+</body>
+</html>
